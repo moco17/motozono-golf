@@ -509,7 +509,7 @@ export default function App() {
 
     try {
       const base64Data = dataUrl.split(',')[1];
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${effectiveKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${effectiveKey}`;
 
       const promptText = `このゴルフスコアカード（iGolfShaper等）の画像から、ゴルフ場名・プレー日・各ホールのPAR（18ホール分）と、以下の対象プレイヤーのうち画像に記載されている全員分のスコア（18ホール分）とパット数（18ホール分）を抽出してください。
 
