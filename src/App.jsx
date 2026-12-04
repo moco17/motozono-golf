@@ -22,9 +22,10 @@ import {
   ChevronRight,
   Download,
   FileUp,
-  Settings,
   KeyRound,
-  CheckCircle2
+  CheckCircle2,
+  Cloud,
+  CloudOff
 } from 'lucide-react';
 import {
   LineChart,
@@ -39,6 +40,31 @@ import {
   Cell,
   Legend
 } from 'recharts';
+import { initializeApp } from 'firebase/app';
+import {
+  getFirestore,
+  collection,
+  onSnapshot,
+  doc,
+  setDoc,
+  deleteDoc,
+  writeBatch
+} from 'firebase/firestore';
+
+// Firebase 接続設定
+const firebaseConfig = {
+  apiKey: "AIzaSyDXli3yvZt1HxrWS3jdn26oe2Q2QT8EIkk",
+  authDomain: "motozono-golf.firebaseapp.com",
+  projectId: "motozono-golf",
+  storageBucket: "motozono-golf.firebasestorage.app",
+  messagingSenderId: "922989339589",
+  appId: "1:922989339589:web:d5293643539bcad27721ac",
+  measurementId: "G-SNX8JSVRNB"
+};
+
+const firebaseApp = initializeApp(firebaseConfig);
+const db = getFirestore(firebaseApp);
+const COLLECTION_NAME = 'golf_rounds_v1';
 
 // 管理対象メンバー定義
 const TARGET_PLAYERS = [
@@ -47,7 +73,7 @@ const TARGET_PLAYERS = [
     name: '本園亮一',
     shortName: '本園',
     aliases: ['本園亮一', '本園'],
-    color: '#059669', // emerald-600
+    color: '#059669',
     bgLight: 'bg-emerald-50',
     textDark: 'text-emerald-800',
     border: 'border-emerald-200',
@@ -58,7 +84,7 @@ const TARGET_PLAYERS = [
     name: '末松正人',
     shortName: '末松',
     aliases: ['末松正人', '末松'],
-    color: '#2563eb', // blue-600
+    color: '#2563eb',
     bgLight: 'bg-blue-50',
     textDark: 'text-blue-800',
     border: 'border-blue-200',
@@ -69,7 +95,7 @@ const TARGET_PLAYERS = [
     name: '尾籠辰一',
     shortName: '尾籠',
     aliases: ['尾籠辰一', '尾籠'],
-    color: '#d97706', // amber-600
+    color: '#d97706',
     bgLight: 'bg-amber-50',
     textDark: 'text-amber-800',
     border: 'border-amber-200',
@@ -80,7 +106,7 @@ const TARGET_PLAYERS = [
     name: '尼崎',
     shortName: '尼崎',
     aliases: ['尼崎'],
-    color: '#7c3aed', // violet-600
+    color: '#7c3aed',
     bgLight: 'bg-violet-50',
     textDark: 'text-violet-800',
     border: 'border-violet-200',
@@ -88,8 +114,8 @@ const TARGET_PLAYERS = [
   }
 ];
 
-const STORAGE_KEY_ROUNDS = 'golf_tracker_4players_rounds_v1';
 const STORAGE_KEY_API = 'golf_tracker_gemini_api_key_v1';
+const STORAGE_KEY_SEEDED = 'golf_tracker_firestore_seeded_v1';
 
 // 2026年11月26日 若木ゴルフ倶楽部 初期データ（本園亮一・尾籠辰一）
 const INITIAL_ROUNDS = [
@@ -134,19 +160,9 @@ const getScoreDiffBadge = (score, par) => {
 };
 
 export default function App() {
-  // ローカルストレージから初期読み込み
-  const [rounds, setRounds] = useState(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_ROUNDS);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error('Failed to load rounds:', e);
-    }
-    return INITIAL_ROUNDS;
-  });
+  const [rounds, setRounds] = useState([]);
+  const [isSyncing, setIsSyncing] = useState(true);
+  const [syncError, setSyncError] = useState('');
 
   const [apiKey, setApiKey] = useState(() => {
     try {
@@ -156,15 +172,6 @@ export default function App() {
     }
   });
 
-  // 自動保存
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_ROUNDS, JSON.stringify(rounds));
-    } catch (e) {
-      console.error('Failed to save rounds:', e);
-    }
-  }, [rounds]);
-
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_API, apiKey);
@@ -173,21 +180,64 @@ export default function App() {
     }
   }, [apiKey]);
 
+  // Firestore リアルタイム購読（PC・スマホ間で自動同期）
+  useEffect(() => {
+    const colRef = collection(db, COLLECTION_NAME);
+    const unsubscribe = onSnapshot(
+      colRef,
+      async (snapshot) => {
+        setIsSyncing(false);
+        setSyncError('');
+
+        if (snapshot.empty) {
+          const alreadySeeded = localStorage.getItem(STORAGE_KEY_SEEDED);
+          if (!alreadySeeded) {
+            localStorage.setItem(STORAGE_KEY_SEEDED, 'true');
+            try {
+              const localSaved = localStorage.getItem('golf_tracker_4players_rounds_v1');
+              const seedData = localSaved ? JSON.parse(localSaved) : INITIAL_ROUNDS;
+              const batch = writeBatch(db);
+              seedData.forEach((r) => {
+                batch.set(doc(db, COLLECTION_NAME, r.id), r);
+              });
+              await batch.commit();
+            } catch (seedErr) {
+              console.error('Initial seed failed:', seedErr);
+            }
+          }
+          setRounds([]);
+          return;
+        }
+
+        const list = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        setRounds(list);
+      },
+      (err) => {
+        console.error('Firestore sync error:', err);
+        setIsSyncing(false);
+        setSyncError('クラウド同期エラー: ' + err.message);
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
   const [selectedPlayerId, setSelectedPlayerId] = useState('motozono');
-  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'history' | 'compare' | 'import'
+  const [activeTab, setActiveTab] = useState('dashboard');
   const [selectedRoundId, setSelectedRoundId] = useState(null);
   const [editingRound, setEditingRound] = useState(null);
 
-  // モーダル・通知状態
   const [showApiModal, setShowApiModal] = useState(false);
   const [tempApiKey, setTempApiKey] = useState(apiKey);
   const [toastMsg, setToastMsg] = useState('');
 
-  // 画像AI抽出関連ステート
   const [imagePreview, setImagePreview] = useState(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState('');
-  const [extractedDrafts, setExtractedDrafts] = useState(null); // 複数名同時抽出用配列
+  const [extractedDrafts, setExtractedDrafts] = useState(null);
 
   const fileInputRef = useRef(null);
   const backupInputRef = useRef(null);
@@ -202,7 +252,6 @@ export default function App() {
     [selectedPlayerId]
   );
 
-  // 選択中のプレイヤーのラウンド一覧（日付昇順・降順）
   const playerRoundsAsc = useMemo(() => {
     return rounds
       .filter((r) => r.playerId === selectedPlayerId)
@@ -213,7 +262,6 @@ export default function App() {
     return [...playerRoundsAsc].reverse();
   }, [playerRoundsAsc]);
 
-  // 選択中の詳細ラウンドをプレイヤー切り替えに追従
   const activeDetailRound = useMemo(() => {
     if (selectedRoundId) {
       const found = playerRoundsDesc.find((r) => r.id === selectedRoundId);
@@ -222,7 +270,6 @@ export default function App() {
     return playerRoundsDesc[0] || null;
   }, [playerRoundsDesc, selectedRoundId]);
 
-  // プレイヤー別統計データ計算
   const stats = useMemo(() => {
     if (playerRoundsAsc.length === 0) return null;
 
@@ -349,7 +396,6 @@ export default function App() {
     };
   }, [playerRoundsAsc]);
 
-  // 4名全員比較用集計
   const comparisonStats = useMemo(() => {
     const playerCards = TARGET_PLAYERS.map((p) => {
       const pRounds = rounds.filter((r) => r.playerId === p.id);
@@ -388,7 +434,6 @@ export default function App() {
       };
     });
 
-    // 同日・同コース別の対戦履歴テーブル
     const sessionMap = new Map();
     rounds.forEach((r) => {
       const key = `${r.date}__${r.course}`;
@@ -411,7 +456,6 @@ export default function App() {
 
     const sessions = Array.from(sessionMap.values()).sort((a, b) => b.date.localeCompare(a.date));
 
-    // 推移グラフ（日付×4名）
     const trendData = [...sessions].reverse().map((s) => {
       const row = { name: s.date.slice(5), fullDate: s.date, course: s.course };
       TARGET_PLAYERS.forEach((p) => {
@@ -446,12 +490,12 @@ export default function App() {
     showToast('バックアップファイル（JSON）を保存しました');
   };
 
-  // JSONバックアップ復元
+  // JSONバックアップ復元（クラウドへ一括同期）
   const handleImportJson = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       try {
         const parsed = JSON.parse(ev.target.result);
         const importedRounds = Array.isArray(parsed) ? parsed : parsed.rounds;
@@ -460,15 +504,15 @@ export default function App() {
         }
         if (
           window.confirm(
-            `${importedRounds.length}件のラウンドデータを読み込みます。現在のデータと統合（重複IDは上書き）しますか？`
+            `${importedRounds.length}件のラウンドデータをクラウドへ統合（重複IDは上書き）しますか？`
           )
         ) {
-          setRounds((prev) => {
-            const map = new Map(prev.map((r) => [r.id, r]));
-            importedRounds.forEach((r) => map.set(r.id, r));
-            return Array.from(map.values());
+          const batch = writeBatch(db);
+          importedRounds.forEach((r) => {
+            batch.set(doc(db, COLLECTION_NAME, r.id), r);
           });
-          showToast(`${importedRounds.length}件のデータを復元・統合しました`);
+          await batch.commit();
+          showToast(`${importedRounds.length}件のデータをクラウドへ同期しました`);
         }
       } catch (err) {
         alert('ファイルの読み込みに失敗しました：' + err.message);
@@ -478,7 +522,7 @@ export default function App() {
     reader.readAsText(file);
   };
 
-  // 画像アップロード＆AI抽出（4名同時認識）
+  // 画像アップロード＆AI抽出（gemini-3.5-flash-lite）
   const handleImageSelect = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -511,7 +555,7 @@ export default function App() {
       const base64Data = dataUrl.split(',')[1];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${effectiveKey}`;
 
-      const promptText = `このゴルフスコアカード（iGolfShaper等）の画像から、ゴルフ場名・プレー日・各ホールのPAR（18ホール分）と、以下の対象プレイヤーのうち画像に記載されている全員分のスコア（18ホール分）とパット数（18ホール分）を抽出してください。
+      const promptText = `このゴルフスコアカード（iGolfShaperやマーシャルアイ等）の画像から、ゴルフ場名・プレー日・各ホールのPAR（18ホール分）と、以下の対象プレイヤーのうち画像に記載されている全員分のスコア（18ホール分）とパット数（18ホール分）を抽出してください。
 
 【対象プレイヤー】
 1. id: "motozono" / 名前候補: "本園亮一", "本園"
@@ -522,9 +566,10 @@ export default function App() {
 【重要ルール】
 - 画像内に複数の対象プレイヤーがいる場合は、見つかった全員分を players 配列に含めてください。
 - 対象プレイヤー以外の同伴者の行は無視してください。
-- OUT（1〜9番）とIN（10〜18番）の各ホール打数のみを抽出し、「OUT TOTAL」「IN TOTAL」「TOTAL」の合計欄の数値は18ホール配列に含めないでください。
+- OUT（1〜9番）とIN（10〜18番）の各ホール打数のみを抽出し、「OUT TOTAL」「IN TOTAL」「TOTAL」「計」「合計」の合計欄の数値は18ホール配列に含めないでください。
+- 片方（OUTのみ、またはINのみ）しか写っていない場合は、写っていない側を4の配列で埋めてください。
 - パット数が記載されていない、またはすべて0の場合は0の配列にしてください。
-- プレー日が「2026年11月26日」のような表記なら「2026-11-26」のYYYY-MM-DD形式に変換してください。`;
+- プレー日が「2026年11月26日」や「2026/08/22」のような表記なら「2026-11-26」のYYYY-MM-DD形式に変換してください。`;
 
       const payload = {
         contents: [
@@ -643,7 +688,6 @@ export default function App() {
     }
   };
 
-  // 手動新規入力フォームを開く（選択中のプレイヤーで開始）
   const openManualNewForm = (targetPlayerId = selectedPlayerId) => {
     const tp = TARGET_PLAYERS.find((p) => p.id === targetPlayerId) || TARGET_PLAYERS[0];
     setImagePreview(null);
@@ -665,7 +709,6 @@ export default function App() {
     setActiveTab('import');
   };
 
-  // 抽出ドラフトの共通情報（コース・日付・PAR）更新
   const updateAllDraftsShared = (field, value) => {
     setExtractedDrafts((prev) => prev.map((d) => ({ ...d, [field]: value })));
   };
@@ -681,7 +724,6 @@ export default function App() {
     );
   };
 
-  // 個別プレイヤーのドラフト更新
   const updateDraftPlayerField = (tempId, field, value) => {
     setExtractedDrafts((prev) =>
       prev.map((d) => {
@@ -730,8 +772,8 @@ export default function App() {
     ]);
   };
 
-  // 抽出・入力データを一括登録
-  const saveExtractedDrafts = () => {
+  // クラウドへ一括保存（PC・スマホに即反映）
+  const saveExtractedDrafts = async () => {
     if (!extractedDrafts) return;
     const toSave = extractedDrafts.filter((d) => d.included);
     if (toSave.length === 0) {
@@ -739,60 +781,75 @@ export default function App() {
       return;
     }
 
-    const newRecords = toSave.map((d, idx) => ({
-      id: `round-${Date.now()}-${idx}-${d.playerId}`,
-      playerId: d.playerId,
-      playerName: d.playerName,
-      date: d.date,
-      course: d.course.trim() || '名称未設定ゴルフ場',
-      par: d.par,
-      scores: d.scores,
-      putts: d.putts,
-      memo: d.memo
-    }));
+    try {
+      const batch = writeBatch(db);
+      const newRecords = toSave.map((d, idx) => {
+        const rec = {
+          id: `round-${Date.now()}-${idx}-${d.playerId}`,
+          playerId: d.playerId,
+          playerName: d.playerName,
+          date: d.date,
+          course: d.course.trim() || '名称未設定ゴルフ場',
+          par: d.par,
+          scores: d.scores,
+          putts: d.putts,
+          memo: d.memo
+        };
+        batch.set(doc(db, COLLECTION_NAME, rec.id), rec);
+        return rec;
+      });
 
-    setRounds((prev) => [...prev, ...newRecords]);
-    setSelectedPlayerId(newRecords[0].playerId);
-    setSelectedRoundId(newRecords[0].id);
-    setExtractedDrafts(null);
-    setImagePreview(null);
-    setActiveTab('dashboard');
-    showToast(`${newRecords.length}名分のスコアを登録しました`);
+      await batch.commit();
+      setSelectedPlayerId(newRecords[0].playerId);
+      setSelectedRoundId(newRecords[0].id);
+      setExtractedDrafts(null);
+      setImagePreview(null);
+      setActiveTab('dashboard');
+      showToast(`${newRecords.length}名分のスコアをクラウドへ登録しました`);
+    } catch (err) {
+      alert('保存エラーが発生しました: ' + err.message);
+    }
   };
 
-  // 既存ラウンド編集保存
-  const saveEditedRound = () => {
+  // 既存ラウンド編集保存（クラウド更新）
+  const saveEditedRound = async () => {
     if (!editingRound) return;
-    const tp = TARGET_PLAYERS.find((p) => p.id === editingRound.playerId);
-    const updated = {
-      ...editingRound,
-      playerName: tp ? tp.name : editingRound.playerName
-    };
-    setRounds((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-    setEditingRound(null);
-    showToast('スコアを更新しました');
+    try {
+      const tp = TARGET_PLAYERS.find((p) => p.id === editingRound.playerId);
+      const updated = {
+        ...editingRound,
+        playerName: tp ? tp.name : editingRound.playerName
+      };
+      await setDoc(doc(db, COLLECTION_NAME, updated.id), updated);
+      setEditingRound(null);
+      showToast('スコアを更新しました（全端末に反映済）');
+    } catch (err) {
+      alert('更新エラーが発生しました: ' + err.message);
+    }
   };
 
-  // ラウンド削除
-  const deleteRound = (id) => {
-    if (window.confirm('このラウンドのスコアを削除してもよろしいですか？')) {
-      setRounds((prev) => prev.filter((r) => r.id !== id));
-      if (selectedRoundId === id) setSelectedRoundId(null);
-      showToast('スコアを削除しました');
+  // ラウンド削除（クラウド削除）
+  const deleteRound = async (id) => {
+    if (window.confirm('このラウンドのスコアを削除してもよろしいですか？（全端末から削除されます）')) {
+      try {
+        await deleteDoc(doc(db, COLLECTION_NAME, id));
+        if (selectedRoundId === id) setSelectedRoundId(null);
+        showToast('スコアを削除しました');
+      } catch (err) {
+        alert('削除エラーが発生しました: ' + err.message);
+      }
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-16">
-      {/* トースト通知 */}
       {toastMsg && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-sm font-medium animate-fade-in">
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-sm font-medium">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{toastMsg}</span>
         </div>
       )}
 
-      {/* API設定モーダル */}
       {showApiModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
@@ -809,7 +866,7 @@ export default function App() {
               </button>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Google AI Studio で発行した <strong>Gemini API キー</strong> を入力すると、スマホやPCのブラウザからスコアカード画像のAI自動読み取りが利用できます（キーはお使いの端末内にのみ保存されます）。
+              Google AI Studio で発行した <strong>Gemini API キー</strong> を入力すると、スコアカード画像のAI自動読み取りが利用できます。
             </p>
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Gemini API Key</label>
@@ -852,8 +909,23 @@ export default function App() {
                 <Trophy className="w-6 h-6" />
               </div>
               <div>
-                <div className="text-[11px] uppercase tracking-wider text-emerald-200 font-semibold">
-                  4-PLAYERS GOLF ANALYTICS
+                <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-emerald-200 font-semibold">
+                  <span>4-PLAYERS GOLF ANALYTICS</span>
+                  <span className="inline-flex items-center gap-1 bg-emerald-950/60 px-2 py-0.5 rounded-full text-[10px] text-emerald-300">
+                    {isSyncing ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" /> 同期中...
+                      </>
+                    ) : syncError ? (
+                      <>
+                        <CloudOff className="w-3 h-3 text-rose-400" /> オフライン
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="w-3 h-3 text-emerald-400" /> クラウドリアルタイム同期済
+                      </>
+                    )}
+                  </span>
                 </div>
                 <h1 className="text-lg sm:text-xl font-bold tracking-tight">
                   ゴルフスコア管理（本園・末松・尾籠・尼崎）
@@ -861,7 +933,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* ユーティリティ操作 */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => {
@@ -880,7 +951,6 @@ export default function App() {
 
               <button
                 onClick={handleExportJson}
-                title="データをJSONファイルとしてバックアップ保存"
                 className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-950/60 hover:bg-emerald-950 text-emerald-100 border border-emerald-600/40 flex items-center gap-1.5 transition"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -889,7 +959,6 @@ export default function App() {
 
               <button
                 onClick={() => backupInputRef.current?.click()}
-                title="バックアップJSONファイルから復元"
                 className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-950/60 hover:bg-emerald-950 text-emerald-100 border border-emerald-600/40 flex items-center gap-1.5 transition"
               >
                 <FileUp className="w-3.5 h-3.5" />
@@ -904,6 +973,12 @@ export default function App() {
               />
             </div>
           </div>
+
+          {syncError && (
+            <div className="mt-2 bg-rose-900/80 border border-rose-500 text-rose-100 text-xs px-3 py-2 rounded-lg">
+              {syncError}
+            </div>
+          )}
 
           {/* プレイヤー切り替えバー */}
           <div className="mt-4 pt-3 border-t border-emerald-700/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -941,7 +1016,6 @@ export default function App() {
               })}
             </div>
 
-            {/* メインナビゲーションタブ */}
             <nav className="flex items-center gap-1.5 bg-emerald-950/50 p-1 rounded-xl self-start sm:self-auto">
               <button
                 onClick={() => setActiveTab('dashboard')}
@@ -994,10 +1068,8 @@ export default function App() {
 
       {/* メインコンテンツ */}
       <main className="max-w-6xl mx-auto px-4 pt-5 space-y-6">
-        {/* ======================== 1. 個人分析ダッシュボード ======================== */}
         {activeTab === 'dashboard' && (
           <>
-            {/* プレイヤー名バナー */}
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className={`w-11 h-11 rounded-full ${currentPlayer.bgLight} border ${currentPlayer.border} flex items-center justify-center ${currentPlayer.textDark}`}>
@@ -1011,7 +1083,7 @@ export default function App() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-500">
-                    スコア表画像を取り込むと、最大4名分を同時に自動抽出して蓄積できます
+                    PC・スマホどちらから登録してもクラウド経由で全端末にリアルタイム反映されます
                   </p>
                 </div>
               </div>
@@ -1036,7 +1108,6 @@ export default function App() {
 
             {stats ? (
               <>
-                {/* KPI サマリーカード 4枚 */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                   <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-1">
@@ -1127,7 +1198,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* グラフエリア 2カラム */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
                     <div className="flex items-center justify-between mb-4">
@@ -1212,7 +1282,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* スコアカード詳細表示 */}
                 {activeDetailRound && (
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                     <div className="bg-slate-900 text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3">
@@ -1256,7 +1325,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* OUT (1-9H) テーブル */}
                     <div className="p-4 space-y-4 overflow-x-auto">
                       <div>
                         <div className="text-xs font-bold text-emerald-800 mb-1.5 flex items-center gap-1.5">
@@ -1328,7 +1396,6 @@ export default function App() {
                         </table>
                       </div>
 
-                      {/* IN (10-18H) テーブル */}
                       <div>
                         <div className="text-xs font-bold text-amber-800 mb-1.5 flex items-center gap-1.5">
                           <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded">IN</span>
@@ -1399,7 +1466,6 @@ export default function App() {
                         </table>
                       </div>
 
-                      {/* 凡例・メモ */}
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-500">
                         <div className="flex flex-wrap items-center gap-3">
                           <span className="flex items-center gap-1">
@@ -1449,7 +1515,6 @@ export default function App() {
           </>
         )}
 
-        {/* ======================== 2. 4名比較ダッシュボード ======================== */}
         {activeTab === 'compare' && (
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
@@ -1461,7 +1526,6 @@ export default function App() {
                 各メンバーの通算ラウンド数・ベストスコア・平均打数を比較できます
               </p>
 
-              {/* 4名サマリーカード */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {comparisonStats.playerCards.map((pc) => (
                   <div
@@ -1497,7 +1561,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* 4名スコア推移比較グラフ */}
             {comparisonStats.trendData.length > 0 && (
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
                 <h3 className="text-base font-bold text-slate-900 mb-1">4名スコア推移比較</h3>
@@ -1527,7 +1590,6 @@ export default function App() {
               </div>
             )}
 
-            {/* ラウンド別対決一覧テーブル */}
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm overflow-x-auto">
               <h3 className="text-base font-bold text-slate-900 mb-3">ラウンド別スコア対照表</h3>
               <table className="w-full min-w-[640px] text-sm border-collapse">
@@ -1593,7 +1655,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ======================== 3. ラウンド履歴・編集 ======================== */}
         {activeTab === 'history' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1848,7 +1909,6 @@ export default function App() {
           </div>
         )}
 
-        {/* ======================== 4. 画像AI取り込み・4名同時登録 ======================== */}
         {activeTab === 'import' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -1858,7 +1918,7 @@ export default function App() {
                   スコアシート画像から4名同時AI取り込み
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  iGolfShaper等のスコアシート画像をアップロードすると、画像内の「本園亮一・末松正人・尾籠辰一・尼崎」の行を全員分まとめて自動抽出します。
+                  スコアシート画像をアップロードすると、画像内の「本園亮一・末松正人・尾籠辰一・尼崎」の行を全員分まとめて自動抽出し、クラウドへ同期登録します。
                 </p>
               </div>
               <button
@@ -1870,7 +1930,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* ドロップゾーン */}
             <div
               onClick={() => fileInputRef.current?.click()}
               className="border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-emerald-50/40 hover:bg-emerald-50 rounded-2xl p-8 text-center cursor-pointer transition"
@@ -1938,7 +1997,6 @@ export default function App() {
               </div>
             )}
 
-            {/* 抽出結果の確認・一括登録フォーム */}
             {extractedDrafts && extractedDrafts.length > 0 && (
               <div className="border-2 border-emerald-500 rounded-2xl p-5 bg-emerald-50/20 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1955,7 +2013,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 共通情報（日付・ゴルフ場・PAR） */}
                 <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
                   <div className="text-xs font-bold text-slate-500">共通ラウンド情報</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1980,7 +2037,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* 共通PARテーブル */}
                   <div className="overflow-x-auto pt-1">
                     <table className="w-full min-w-[700px] text-center text-xs border-collapse bg-white">
                       <thead>
@@ -2039,7 +2095,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 各プレイヤーのスコア編集ブロック */}
                 {extractedDrafts.map((draft) => {
                   const tp = TARGET_PLAYERS.find((p) => p.id === draft.playerId) || TARGET_PLAYERS[0];
                   return (
